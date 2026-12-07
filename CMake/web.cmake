@@ -18,8 +18,12 @@ add_compile_options(-pthread -fexceptions ${WEB_PORT_FLAGS})
 add_link_options(-pthread -fexceptions ${WEB_PORT_FLAGS})
 
 # The find modules below need the port libraries on disk at configure time.
+set(WEB_EMBUILDER "${EMSCRIPTEN_ROOT_PATH}/embuilder")
+if(CMAKE_HOST_WIN32)
+    set(WEB_EMBUILDER "${WEB_EMBUILDER}.bat")
+endif()
 execute_process(
-    COMMAND ${EMSCRIPTEN_ROOT_PATH}/embuilder build zlib libpng-mt sdl2-mt sdl2_net
+    COMMAND "${WEB_EMBUILDER}" build zlib libpng-mt sdl2-mt sdl2_net
     RESULT_VARIABLE WEB_EMBUILDER_RESULT
 )
 if(NOT WEB_EMBUILDER_RESULT EQUAL 0)

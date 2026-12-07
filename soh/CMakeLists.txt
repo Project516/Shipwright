@@ -854,15 +854,17 @@ if(EMSCRIPTEN)
         -sEXPORTED_FUNCTIONS=_main,_malloc,_free
         -sEXPORTED_RUNTIME_METHODS=FS,ccall,cwrap,UTF8ToString,stringToUTF8
         -lidbfs.js
-        "SHELL:--shell-file ${SOH_WEB_DIR}/shell.html"
-        "SHELL:--preload-file ${SOH_WEB_BUNDLED_ARCHIVE}@/soh.o2r"
-        "SHELL:--preload-file ${CMAKE_SOURCE_DIR}/soh/assets/yml@/assets"
-        "SHELL:--preload-file ${CMAKE_BINARY_DIR}/gamecontrollerdb.txt@/gamecontrollerdb.txt"
+        "SHELL:--shell-file \"${SOH_WEB_DIR}/shell.html\""
+        "SHELL:--preload-file \"${SOH_WEB_BUNDLED_ARCHIVE}@/soh.o2r\""
+        "SHELL:--preload-file \"${CMAKE_SOURCE_DIR}/soh/assets/yml@/assets\""
+        "SHELL:--preload-file \"${CMAKE_BINARY_DIR}/gamecontrollerdb.txt@/gamecontrollerdb.txt\""
     )
     set_property(TARGET ${PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS
         "${SOH_WEB_DIR}/shell.html"
         "${SOH_WEB_DIR}/asyncify-remove.txt"
         "${SOH_WEB_DIR}/ship-prow.png"
+        "${SOH_WEB_DIR}/coi-serviceworker.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/custom/fonts/Montserrat-Regular.ttf"
         "${SOH_WEB_BUNDLED_ARCHIVE}"
     )
     add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
