@@ -11,6 +11,7 @@ import html.parser
 import pathlib
 import re
 import sys
+import urllib.parse
 
 # Matches url(...) in CSS with single quotes, double quotes, or no quotes.
 CSS_URL = re.compile(r"""url\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"\s]*))\s*\)""", re.I)
@@ -31,11 +32,12 @@ def local_path(raw: str) -> str | None:
     ref = ref.split("?", 1)[0].split("#", 1)[0]
     if not ref or ref.startswith("/"):
         return None
-    return ref
+    # The browser decodes ship%20prow.png to the file ship prow.png.
+    return urllib.parse.unquote(ref)
 
 
 class Refs(html.parser.HTMLParser):
-    """Collects src, href and srcset values, and the text of any style element."""
+    """Collects src, href and srcset values, and the CSS in style elements and attributes."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -59,6 +61,8 @@ class Refs(html.parser.HTMLParser):
                 continue
             if name in ("src", "href", "poster", "data"):
                 self.refs.append((value, self._base))
+            elif name == "style":
+                self.css.append((value, self._base))
             elif name == "srcset":
                 for part in value.split(","):
                     candidate = part.strip().split(" ", 1)[0]

@@ -203,13 +203,13 @@
           <button class="secondary small" id="export-all">Export all</button>
           <button class="secondary small" id="import-saves">Import</button>
         </div>
-        <p class="summary" id="saves-summary"></p>
+        <p class="summary" id="saves-summary" role="status"></p>
         <div class="row"><button class="link" id="saves-back">Back</button></div>
       </section>
 
       <section class="panel" id="cache-panel">
         <h2>Clear cached files</h2>
-        <p id="cache-text"></p>
+        <p id="cache-text" role="status"></p>
         <div class="row">
           <button class="secondary small" id="cache-cancel">Cancel</button>
           <button class="small" id="cache-confirm">Clear files</button>
@@ -295,6 +295,9 @@
     // itself while it is open and unmounts before the game takes over. The game
     // mounts the same directory fresh in WebStorage_Mount, so the two never overlap.
     var storageMounted = false;
+    // The first populate of the current mount. Shared so nothing reads or writes the
+    // saves before it lands, and cleared on failure so the next call retries it.
+    var storagePopulated = null;
 
     function syncIdbfs(populate) {
       return new Promise(function(resolve) {
@@ -316,29 +319,31 @@
     }
 
     function mountStorage() {
-      if (storageMounted) return Promise.resolve(true);
-      return new Promise(function(resolve) {
+      if (storagePopulated) return storagePopulated;
+      if (!storageMounted) {
         try {
           FS.mkdir(STORAGE_DIR);
         } catch (e) {
           if (!isEexist(e)) {
             console.error('[WebStorage] could not create the storage directory:', e);
-            resolve(false);
-            return;
+            return Promise.resolve(false);
           }
         }
         try {
           FS.mount(IDBFS, {}, STORAGE_DIR);
         } catch (e) {
           console.error('[WebStorage] mount failed:', e);
-          resolve(false);
-          return;
+          return Promise.resolve(false);
         }
-        // FS.mount and the flag above are synchronous, so a close cannot land between
-        // them. Once this returns, storageMounted is true and unmountStorage will unmount.
+        // FS.mount and the flag are synchronous, so a close cannot land between them.
         storageMounted = true;
-        syncIdbfs(true).then(resolve);
+      }
+      var populated = syncIdbfs(true).then(function(ok) {
+        if (!ok && storagePopulated === populated) storagePopulated = null;
+        return ok;
       });
+      storagePopulated = populated;
+      return populated;
     }
 
     // Deferred work checks this before touching the filesystem, so a callback that lands
@@ -349,6 +354,7 @@
       // Bumped even when nothing is mounted, so a pending callback that arrives after the
       // menu closed is still discarded.
       menuGeneration++;
+      storagePopulated = null;
       if (!storageMounted) return;
       storageMounted = false;
       try {
@@ -377,6 +383,22 @@
         if (!isEnoent(e)) console.error('[WebSaves] could not read file' + n + ':', e);
         return null;
       }
+    }
+
+    // What the game needs to load a save (SaveManager::StartupCheckAndInitMeta).
+    function isSohSave(bytes) {
+      try {
+        var save = JSON.parse(new TextDecoder().decode(bytes));
+        return !!save && typeof save === 'object' && 'version' in save;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    // Leaving mid-write would unmount files IDBFS is still reading back.
+    function setSavesBusy(busy) {
+      el('saves-back').disabled = busy;
+      el('import-saves').disabled = busy;
     }
 
     function slotIsUsed(n) {
@@ -611,6 +633,9 @@
           writes.push({ path: savePath(target), data: new Uint8Array(buffer) });
           landed = target;
         }
+        writes.forEach(function(w) {
+          if (!isSohSave(w.data)) throw new Error('not a SoH save');
+        });
       } catch (e) {
         console.error('[WebSaves] import failed:', e);
         summary.classList.add('warn');
@@ -625,10 +650,12 @@
         summary.textContent = 'That bundle held no save files.';
         return;
       }
+      setSavesBusy(true);
       try {
         ensureDir(SAVE_DIR);
         writes.forEach(function(w) { FS.writeFile(w.path, w.data); });
       } catch (e) {
+        setSavesBusy(false);
         console.error('[WebSaves] import failed:', e);
         summary.classList.add('warn');
         summary.textContent = 'The browser refused the write. Private browsing blocks storage, and a full browser can refuse it too.';
@@ -636,6 +663,7 @@
       }
       // Only call it imported once the browser has actually kept it.
       syncIdbfs(false).then(function(ok) {
+        setSavesBusy(false);
         if (generation !== menuGeneration) return;
         renderSlots();
         if (!ok) {
@@ -645,7 +673,9 @@
             'Private browsing blocks storage for a site, and a full browser can refuse it too.';
           return;
         }
-        if (landed) summary.textContent = 'Imported into file ' + landed + '.';
+        summary.textContent = landed
+          ? 'Imported into file ' + landed + '.'
+          : 'Imported ' + writes.length + ' file' + (writes.length > 1 ? 's' : '') + '.';
       });
     }
 
@@ -692,18 +722,33 @@
 
     el('cache-cancel').addEventListener('click', closeSaves);
     el('cache-done-ok').addEventListener('click', closeSaves);
+    function setCacheBusy(busy) {
+      el('cache-cancel').disabled = busy;
+      el('cache-confirm').disabled = busy;
+    }
+
     el('cache-confirm').addEventListener('click', function() {
       var generation = menuGeneration;
+      var failed = false;
       ARCHIVES.forEach(function(name) {
         try {
           FS.unlink(STORAGE_DIR + '/' + name);
         } catch (e) {
-          if (!isEnoent(e)) console.error('[WebStorage] could not delete ' + name + ':', e);
+          if (isEnoent(e)) return;
+          console.error('[WebStorage] could not delete ' + name + ':', e);
+          failed = true;
         }
       });
+      setCacheBusy(true);
       // Write back so the deletion reaches IndexedDB, not just this session's view.
-      syncIdbfs(false).then(function() {
+      syncIdbfs(false).then(function(ok) {
+        setCacheBusy(false);
         if (generation !== menuGeneration) return;
+        if (failed || !ok) {
+          el('cache-text').textContent = 'The browser did not delete the files, so they would come back ' +
+            'on reload. Try again, or clear this site\'s data in the browser settings.';
+          return;
+        }
         unmountStorage();
         showPanel('cache-done');
       });
