@@ -15,6 +15,7 @@ import urllib.parse
 
 # Matches url(...) in CSS with single quotes, double quotes, or no quotes.
 CSS_URL = re.compile(r"""url\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"\s]*))\s*\)""", re.I)
+CSS_COMMENT = re.compile(r"/\*.*?\*/", re.S)
 # Local means not remote, not inline, not a fragment, not a data URI.
 REMOTE = re.compile(r"^(?:[a-z][a-z0-9+.-]*:)?//|^data:|^#|^mailto:", re.I)
 
@@ -32,8 +33,10 @@ def local_path(raw: str) -> str | None:
     ref = ref.split("?", 1)[0].split("#", 1)[0]
     if not ref or ref.startswith("/"):
         return None
-    # The browser decodes ship%20prow.png to the file ship prow.png.
-    return urllib.parse.unquote(ref)
+    # The browser decodes ship%20prow.png to the file ship prow.png. A decoded leading
+    # slash stays encoded, so it is checked as a missing file rather than a host path.
+    decoded = urllib.parse.unquote(ref)
+    return ref if decoded.startswith("/") else decoded
 
 
 class Refs(html.parser.HTMLParser):
@@ -125,7 +128,7 @@ def main(argv: list[str]) -> int:
         if ref:
             found.append((ref, base))
     for text, base in parser.css:
-        for a, b, c in CSS_URL.findall(text):
+        for a, b, c in CSS_URL.findall(CSS_COMMENT.sub("", text)):
             ref = local_path(a or b or c)
             if ref:
                 found.append((ref, base))

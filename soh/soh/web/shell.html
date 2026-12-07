@@ -746,7 +746,8 @@
         if (generation !== menuGeneration) return;
         if (failed || !ok) {
           el('cache-text').textContent = 'The browser did not delete the files, so they would come back ' +
-            'on reload. Try again, or clear this site\'s data in the browser settings.';
+            'on reload. Try again. Clearing this site\'s data in the browser settings also works, but it ' +
+            'deletes your saves too, so export them first.';
           return;
         }
         unmountStorage();
