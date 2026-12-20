@@ -398,12 +398,32 @@
     }
 
     function isEmptyJson(value) {
-      return value == null || (typeof value === 'object' && Object.keys(value).length === 0) || value === '';
+      return value == null || (typeof value === 'object' && Object.keys(value).length === 0);
     }
 
-    // Why the game would not load this save, or '' if it would. Mirrors the fields
-    // SaveManager::StartupCheckAndInitMeta reads, and the randomizer saves it sets aside
-    // for a version mismatch, so an import never replaces a slot with a file the game drops.
+    // SohUtils::IsStringEmpty, which ignores spaces.
+    function isBlankString(value) {
+      return value == null || String(value).replace(/ /g, '') === '';
+    }
+
+    function isNumber(value) {
+      return typeof value === 'number';
+    }
+
+    function isNumberArray(value, length) {
+      return Array.isArray(value) && value.length >= length && value.slice(0, length).every(isNumber);
+    }
+
+    // Keys the game reads with a default when absent, but which must be a number or bool when there.
+    function optionalFlagsValid(block, keys) {
+      return keys.every(function(k) {
+        return !(k in block) || isNumber(block[k]) || typeof block[k] === 'boolean';
+      });
+    }
+
+    // Why the game would not load this save, or '' if it would. Mirrors the fields and types
+    // SaveManager::StartupCheckAndInitMeta reads, and the randomizer saves it sets aside for a
+    // version mismatch, so an import never replaces a slot with a file the game hides or drops.
     function saveProblem(bytes) {
       var save;
       try {
@@ -415,20 +435,28 @@
       var sections = save.sections;
       var base = sections && sections.base && sections.base.data;
       var inventory = base && base.inventory;
-      if (!inventory ||
-          !Array.isArray(base.playerName) || base.playerName.length < 8 ||
-          !Array.isArray(inventory.items) || inventory.items.length < 24 ||
-          !['deaths', 'healthCapacity', 'rupees', 'health'].every(function(k) { return base[k] != null; }) ||
-          !['questItems', 'equipment', 'upgrades', 'gsTokens', 'defenseHearts'].every(function(k) { return inventory[k] != null; })) {
+      if (!inventory || !isNumberArray(base.playerName, 8) || !isNumberArray(inventory.items, 24) ||
+          !['deaths', 'healthCapacity', 'rupees', 'health'].every(function(k) { return isNumber(base[k]); }) ||
+          !['questItems', 'equipment', 'upgrades', 'gsTokens', 'defenseHearts'].every(function(k) {
+            return isNumber(inventory[k]);
+          }) ||
+          !optionalFlagsValid(base, ['isMagicAcquired', 'magicAcquired', 'isDoubleMagicAcquired', 'doubleMagic',
+                                     'isDoubleDefenseAcquired', 'doubleDefense', 'filenameLanguage', 'isMasterQuest'])) {
         return 'unreadable';
       }
+      var stats = sections.sohStats && sections.sohStats.data;
+      if (stats && typeof stats === 'object' &&
+          (!optionalFlagsValid(stats, ['buildVersionMajor', 'buildVersionMinor', 'buildVersionPatch']) ||
+           ('buildVersion' in stats && typeof stats.buildVersion !== 'string'))) {
+        return 'unreadable';
+      }
+      stats = stats || {};
       if (!sections.randomizer) return '';
-      var stats = (sections.sohStats && sections.sohStats.data) || {};
       var rando = sections.randomizer.data || {};
       var isRando = 'fileType' in save
         ? save.fileType !== FILE_TYPE_SAVE_VANILLA
         : !isEmptyJson(rando) && !('aat0' in rando) && !isEmptyJson(rando.entrances) && !!sections.sohStats &&
-          !isEmptyJson(stats.buildVersion);
+          !isBlankString(stats.buildVersion);
       if (!isRando) return '';
       var version = Module.sohVersion;
       if (version && !(stats.buildVersionMajor === version[0] && stats.buildVersionMinor === version[1] &&
@@ -436,8 +464,9 @@
         return 'rando-version';
       }
       if (save.fileType === FILE_TYPE_SAVE_RANDO &&
-          (!Array.isArray(rando.seed) || rando.seed.length < 5 || rando.randoSettings == null ||
-           rando.masterQuestDungeonCount == null || !Array.isArray(base.randomizerInf))) {
+          (!isNumberArray(rando.seed, 5) || !rando.randoSettings || typeof rando.randoSettings !== 'object' ||
+           !isNumber(rando.masterQuestDungeonCount) || !Array.isArray(base.randomizerInf) ||
+           !base.randomizerInf.every(isNumber))) {
         return 'unreadable';
       }
       return '';
@@ -652,6 +681,25 @@
       input.click();
     });
 
+    var RESTORE_FAILED = ' The old files could not be put back either, so reload the page before you export or import.';
+
+    // All or nothing: a failed import puts every slot back, so neither Export nor a later sync
+    // sees half of it. Returns false if a slot could not be restored.
+    function restoreSlots(writes, originals) {
+      var restored = true;
+      writes.forEach(function(w, i) {
+        try {
+          if (originals[i]) FS.writeFile(w.path, originals[i]);
+          else FS.unlink(w.path);
+        } catch (e) {
+          if (isEnoent(e)) return;
+          console.error('[WebSaves] could not restore ' + w.path + ':', e);
+          restored = false;
+        }
+      });
+      return restored;
+    }
+
     function importChosenFile(file, buffer, generation, summary) {
       // Decoded and validated up front, so a bad entry cannot leave half a bundle
       // written to the mounted filesystem.
@@ -720,35 +768,29 @@
         });
         writes.forEach(function(w) { FS.writeFile(w.path, w.data); });
       } catch (e) {
-        // All or nothing, so a failed bundle cannot leave some slots replaced for a later sync to keep.
-        if (originals.length) {
-          writes.forEach(function(w, i) {
-            try {
-              if (originals[i]) FS.writeFile(w.path, originals[i]);
-              else FS.unlink(w.path);
-            } catch (restoreError) {
-              if (!isEnoent(restoreError)) console.error('[WebSaves] could not restore ' + w.path + ':', restoreError);
-            }
-          });
-        }
+        var restored = !originals.length || restoreSlots(writes, originals);
         setSavesBusy(false);
         console.error('[WebSaves] import failed:', e);
         summary.classList.add('warn');
-        summary.textContent = 'The browser refused the write. Private browsing blocks storage, and a full browser can refuse it too.';
+        summary.textContent = 'The browser refused the write. Private browsing blocks storage, and a full browser can refuse it too.' +
+          (restored ? ' Nothing was replaced.' : RESTORE_FAILED);
         return;
       }
       // Only call it imported once the browser has actually kept it.
       syncIdbfs(false).then(function(ok) {
         setSavesBusy(false);
         if (generation !== menuGeneration) return;
-        renderSlots();
         if (!ok) {
+          var restored = restoreSlots(writes, originals);
+          renderSlots();
           summary.classList.add('warn');
           summary.textContent =
-            'The browser would not save that to storage, so the import will be gone on reload. ' +
-            'Private browsing blocks storage for a site, and a full browser can refuse it too.';
+            'The browser would not save that to storage, so nothing was imported. ' +
+            'Private browsing blocks storage for a site, and a full browser can refuse it too.' +
+            (restored ? '' : RESTORE_FAILED);
           return;
         }
+        renderSlots();
         summary.textContent = landed
           ? 'Imported into file ' + landed + '.'
           : 'Imported ' + writes.length + ' file' + (writes.length > 1 ? 's' : '') + '.';
@@ -948,7 +990,8 @@
         }
         Module.showExitScreen(stopped + ' Saving your progress to this browser...');
         syncIdbfs(false).then(function(ok) {
-          showExitMessage(stopped + (ok ? ' Your saves are kept in this browser.'
+          // A save the game was still writing when it stopped may not be in it.
+          showExitMessage(stopped + (ok ? ' Saves the game had finished writing are kept in this browser.'
             : ' The browser would not store the latest changes, so recent progress may be lost.'));
         });
       },
