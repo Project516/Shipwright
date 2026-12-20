@@ -10,8 +10,6 @@ extern "C" {
 void WebStorage_Mount(void);
 // Writes the app directory back to IndexedDB and waits for it to finish.
 void WebStorage_Sync(void);
-// Same write without waiting, for the quit path where the runtime is going away.
-void WebStorage_SyncNoWait(void);
 // Called once per frame; syncs every few seconds so saves and settings survive a closed tab.
 void WebStorage_PeriodicSync(void);
 

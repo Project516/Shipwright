@@ -258,6 +258,9 @@
     // Archives Torch writes next to the saves. soh.o2r is preloaded into the wasm data, so it is
     // not in IndexedDB and cannot be cleared here.
     var ARCHIVES = ['oot.o2r', 'oot-mq.o2r'];
+    // FileType in soh/soh/util.h.
+    var FILE_TYPE_SAVE_VANILLA = 0;
+    var FILE_TYPE_SAVE_RANDO = 1;
 
     function showOnly(id) {
       el('loading-screen').style.display = id === 'loading-screen' ? 'flex' : 'none';
@@ -338,7 +341,13 @@
         // FS.mount and the flag are synchronous, so a close cannot land between them.
         storageMounted = true;
       }
+      // Leaving now would unmount under the populate, whose late writes would then land in
+      // the in-memory root and linger there after the game mounts its own copy.
+      populatesRunning++;
+      updateBusyButtons();
       var populated = syncIdbfs(true).then(function(ok) {
+        populatesRunning--;
+        updateBusyButtons();
         if (!ok && storagePopulated === populated) storagePopulated = null;
         return ok;
       });
@@ -364,6 +373,16 @@
       }
     }
 
+    var populatesRunning = 0;
+    var importRunning = false;
+
+    // Back stays disabled until both the storage load and an import are done.
+    function updateBusyButtons() {
+      el('saves-back').disabled = populatesRunning > 0 || importRunning;
+      el('cache-cancel').disabled = populatesRunning > 0;
+      el('import-saves').disabled = importRunning;
+    }
+
     function savePath(n) { return SAVE_DIR + '/file' + n + '.sav'; }
 
     // FS.mkdir throws when the directory is already there, which is the normal
@@ -385,20 +404,88 @@
       }
     }
 
-    // What the game needs to load a save (SaveManager::StartupCheckAndInitMeta).
-    function isSohSave(bytes) {
+    function isEmptyJson(value) {
+      return value == null || (typeof value === 'object' && Object.keys(value).length === 0);
+    }
+
+    // SohUtils::IsStringEmpty, which ignores spaces.
+    function isBlankString(value) {
+      return value == null || String(value).replace(/ /g, '') === '';
+    }
+
+    function isNumber(value) {
+      return typeof value === 'number';
+    }
+
+    function isNumberArray(value, length) {
+      return Array.isArray(value) && value.length >= length && value.slice(0, length).every(isNumber);
+    }
+
+    // Keys the game reads with a default when absent, but which must be a number or bool when there.
+    function optionalFlagsValid(block, keys) {
+      return keys.every(function(k) {
+        return !(k in block) || isNumber(block[k]) || typeof block[k] === 'boolean';
+      });
+    }
+
+    // Why the game would not load this save, or '' if it would. Mirrors the fields and types
+    // SaveManager::StartupCheckAndInitMeta reads, and the randomizer saves it sets aside for a
+    // version mismatch, so an import never replaces a slot with a file the game hides or drops.
+    function saveProblem(bytes) {
+      var save;
       try {
-        var save = JSON.parse(new TextDecoder().decode(bytes));
-        return !!save && typeof save === 'object' && 'version' in save;
+        save = JSON.parse(new TextDecoder().decode(bytes));
       } catch (e) {
-        return false;
+        return 'unreadable';
       }
+      if (!save || typeof save !== 'object' || !('version' in save)) return 'unreadable';
+      var sections = save.sections;
+      var base = sections && sections.base && sections.base.data;
+      var inventory = base && base.inventory;
+      if (!inventory || !isNumberArray(base.playerName, 8) || !isNumberArray(inventory.items, 24) ||
+          !['deaths', 'healthCapacity', 'rupees', 'health'].every(function(k) { return isNumber(base[k]); }) ||
+          !['questItems', 'equipment', 'upgrades', 'gsTokens', 'defenseHearts'].every(function(k) {
+            return isNumber(inventory[k]);
+          }) ||
+          !optionalFlagsValid(base, ['isMagicAcquired', 'magicAcquired', 'isDoubleMagicAcquired', 'doubleMagic',
+                                     'isDoubleDefenseAcquired', 'doubleDefense', 'filenameLanguage',
+                                     'isMasterQuest'])) {
+        return 'unreadable';
+      }
+      var stats = sections.sohStats && sections.sohStats.data;
+      if (stats && typeof stats === 'object' &&
+          (!optionalFlagsValid(stats, ['buildVersionMajor', 'buildVersionMinor', 'buildVersionPatch']) ||
+           ('buildVersion' in stats && typeof stats.buildVersion !== 'string'))) {
+        return 'unreadable';
+      }
+      stats = stats || {};
+      if (!sections.randomizer) return save.fileType === FILE_TYPE_SAVE_RANDO ? 'unreadable' : '';
+      var rando = sections.randomizer.data || {};
+      var isRando = 'fileType' in save
+        ? save.fileType !== FILE_TYPE_SAVE_VANILLA
+        : !isEmptyJson(rando) && !('aat0' in rando) && !isEmptyJson(rando.entrances) && !!sections.sohStats &&
+          !isBlankString(stats.buildVersion);
+      if (!isRando) return '';
+      var version = Module.sohVersion;
+      if (!version || !(stats.buildVersionMajor === version[0] && stats.buildVersionMinor === version[1] &&
+                        stats.buildVersionPatch === version[2])) {
+        return 'rando-version';
+      }
+      // The highest entries the reader indexes: RSK_SHUFFLE_FISHING_POLE, and RAND_INF_FISHING_POLE_FOUND >> 4.
+      // Saves hold the full arrays, and those enums only grow, so these stay safe lower bounds.
+      if (save.fileType === FILE_TYPE_SAVE_RANDO &&
+          (!isNumberArray(rando.seed, 5) || !isNumberArray(rando.randoSettings, 281) ||
+           ('masterQuestDungeonCount' in rando && !isNumber(rando.masterQuestDungeonCount)) ||
+           !isNumberArray(base.randomizerInf, 92))) {
+        return 'unreadable';
+      }
+      return '';
     }
 
     // Leaving mid-write would unmount files IDBFS is still reading back.
     function setSavesBusy(busy) {
-      el('saves-back').disabled = busy;
-      el('import-saves').disabled = busy;
+      importRunning = busy;
+      updateBusyButtons();
     }
 
     function slotIsUsed(n) {
@@ -580,10 +667,12 @@
         var summary = el('saves-summary');
         summary.classList.remove('warn');
         var generation = menuGeneration;
+        // Busy until the import settles, so a second one cannot run while this one rolls back.
+        setSavesBusy(true);
         file.arrayBuffer().then(function(buffer) {
           if (generation !== menuGeneration) return;
           // Retried here too, in case the earlier mount failed or the player reopened the menu.
-          mountStorage().then(function(ok) {
+          return mountStorage().then(function(ok) {
             if (generation !== menuGeneration) return;
             if (!ok) {
               summary.classList.add('warn');
@@ -593,16 +682,62 @@
                 'normal window with space free.';
               return;
             }
-            importChosenFile(file, buffer, generation, summary);
+            return importChosenFile(file, buffer, generation, summary);
           });
         }, function() {
           if (generation !== menuGeneration) return;
           summary.classList.add('warn');
           summary.textContent = 'That file could not be read.';
+        }).catch(function(e) {
+          console.error('[WebSaves] import failed:', e);
+        }).then(function() {
+          setSavesBusy(false);
         });
       });
       input.click();
     });
+
+    // Puts back the slots a failed import replaced. Each gets a timestamp newer than the imported
+    // file's, because IDBFS only writes back files whose timestamp changed. Returns false if one failed.
+    function restoreSlots(writes, originals) {
+      var restored = true;
+      writes.forEach(function(w, i) {
+        try {
+          if (originals[i]) {
+            var stamp = Math.max(Date.now(), Number(FS.stat(w.path).mtime) + 1);
+            FS.writeFile(w.path, originals[i]);
+            FS.utime(w.path, stamp, stamp);
+          } else {
+            FS.unlink(w.path);
+          }
+        } catch (e) {
+          if (isEnoent(e)) return;
+          console.error('[WebSaves] could not restore ' + w.path + ':', e);
+          restored = false;
+        }
+      });
+      return restored;
+    }
+
+    // After an import fails partway, this page's copy of the slots may not match IndexedDB. Drop it
+    // and read the slots back, so the list, Export and later syncs only see what is stored.
+    function reloadSlotsFromStorage(summary, message) {
+      unmountStorage();
+      var generation = menuGeneration;
+      return mountStorage().then(function(ok) {
+        if (generation !== menuGeneration) return;
+        if (ok) {
+          renderSlots();
+        } else {
+          el('slots').textContent = '';
+          el('export-all').disabled = true;
+        }
+        summary.classList.add('warn');
+        summary.textContent = message + (ok ? '' : ' Reload the page to see what is stored.');
+      });
+    }
+
+    var STORAGE_REFUSED = ' Private browsing blocks storage for a site, and a full browser can refuse it too.';
 
     function importChosenFile(file, buffer, generation, summary) {
       // Decoded and validated up front, so a bad entry cannot leave half a bundle
@@ -634,14 +769,21 @@
           landed = target;
         }
         writes.forEach(function(w) {
-          if (!isSohSave(w.data)) throw new Error('not a SoH save');
+          var problem = saveProblem(w.data);
+          if (problem) throw new Error(problem);
         });
       } catch (e) {
         console.error('[WebSaves] import failed:', e);
         summary.classList.add('warn');
-        summary.textContent = e.message === 'global.sav holds settings, not a save'
-          ? 'That is the settings file, not a save. Import file1.sav, file2.sav or file3.sav.'
-          : 'That file could not be read as a Ship of Harkinian save.';
+        if (e.message === 'global.sav holds settings, not a save') {
+          summary.textContent = 'That is the settings file, not a save. Import file1.sav, file2.sav or file3.sav.';
+        } else if (e.message === 'rando-version') {
+          summary.textContent = 'That randomizer save is from another version of Ship of Harkinian. ' +
+            'This page runs ' + (Module.sohVersion ? Module.sohVersion.join('.') : 'an unknown version') +
+            ', and the game only loads randomizer saves from its own version. Nothing was replaced.';
+        } else {
+          summary.textContent = 'That file could not be read as a Ship of Harkinian save.';
+        }
         return;
       }
       if (generation !== menuGeneration) return;
@@ -650,32 +792,49 @@
         summary.textContent = 'That bundle held no save files.';
         return;
       }
-      setSavesBusy(true);
+      var originals;
       try {
         ensureDir(SAVE_DIR);
+        // Read strictly: a slot taken for empty here would be deleted by the rollback.
+        originals = writes.map(function(w) {
+          try {
+            return FS.readFile(w.path);
+          } catch (e) {
+            if (isEnoent(e)) return null;
+            throw e;
+          }
+        });
         writes.forEach(function(w) { FS.writeFile(w.path, w.data); });
       } catch (e) {
-        setSavesBusy(false);
+        // Nothing has reached IndexedDB yet, so reading it back undoes the whole import.
         console.error('[WebSaves] import failed:', e);
-        summary.classList.add('warn');
-        summary.textContent = 'The browser refused the write. Private browsing blocks storage, and a full browser can refuse it too.';
-        return;
+        return reloadSlotsFromStorage(summary,
+                                      'The browser refused the write, so nothing was replaced.' + STORAGE_REFUSED);
       }
       // Only call it imported once the browser has actually kept it.
-      syncIdbfs(false).then(function(ok) {
-        setSavesBusy(false);
+      return syncIdbfs(false).then(function(ok) {
         if (generation !== menuGeneration) return;
-        renderSlots();
-        if (!ok) {
-          summary.classList.add('warn');
-          summary.textContent =
-            'The browser would not save that to storage, so the import will be gone on reload. ' +
-            'Private browsing blocks storage for a site, and a full browser can refuse it too.';
+        if (ok) {
+          renderSlots();
+          summary.textContent = landed
+            ? 'Imported into file ' + landed + '.'
+            : 'Imported ' + writes.length + ' file' + (writes.length > 1 ? 's' : '') + '.';
           return;
         }
-        summary.textContent = landed
-          ? 'Imported into file ' + landed + '.'
-          : 'Imported ' + writes.length + ' file' + (writes.length > 1 ? 's' : '') + '.';
+        // A failed write-back can still have stored some files, so store the old slots again.
+        var restored = restoreSlots(writes, originals);
+        return syncIdbfs(false).then(function(undone) {
+          if (generation !== menuGeneration) return;
+          if (restored && undone) {
+            renderSlots();
+            summary.classList.add('warn');
+            summary.textContent =
+              'The browser would not save that to storage, so nothing was imported.' + STORAGE_REFUSED;
+            return;
+          }
+          return reloadSlotsFromStorage(summary, 'The browser would not save that to storage, and part of the import ' +
+            'may be kept. The list shows what this browser has stored.');
+        });
       });
     }
 
@@ -759,6 +918,57 @@
     // WebStorage_Mount would mount a second time over this one.
     window.addEventListener('pagehide', unmountStorage);
 
+    // One tab at a time. Each tab writes its whole view of storage back to IndexedDB, so a
+    // second tab would delete saves the first one made. Held until the tab closes. Browsers
+    // without Web Locks go without the check.
+    var ownsStorage = new Promise(function(resolve) {
+      if (!navigator.locks) {
+        resolve(true);
+        return;
+      }
+      // Waits a little rather than failing at once: on a reload, including the one coi-serviceworker
+      // makes on the first visit, this page starts before the old one has let the lock go.
+      var giveUp = new AbortController();
+      var timer = setTimeout(function() { giveUp.abort(); }, 5000);
+      navigator.locks.request('soh-storage', { signal: giveUp.signal }, function() {
+        clearTimeout(timer);
+        resolve(true);
+        return new Promise(function() {});
+      }).catch(function(e) {
+        var timedOut = e && e.name === 'AbortError';
+        if (!timedOut) console.error('[WebStorage] could not take the tab lock:', e);
+        resolve(!timedOut);
+      });
+    });
+
+    function showExitMessage(message) {
+      el('exit-message').textContent = message;
+    }
+
+    // Browsers keep audio muted until the page gets a click, so the game waits for Start.
+    // The click creates the audio context SDL adopts, then shows and focuses the canvas.
+    function showActions() {
+      setStatus('Ready.');
+      showPanel('actions');
+      var button = el('start-button');
+      button.style.display = 'inline-block';
+      button.focus();
+      button.addEventListener('click', function() {
+        button.style.display = 'none';
+        // The Saves menu may still hold IDBFS; the game mounts it itself on startup.
+        unmountStorage();
+        var AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (AudioContextClass && !(Module.SDL2 && Module.SDL2.audioContext)) {
+          Module.SDL2 = Module.SDL2 || {};
+          Module.SDL2.audioContext = new AudioContextClass();
+          Module.SDL2.audioContext.resume();
+        }
+        showOnly('canvas-container');
+        Module.canvas.focus();
+        removeRunDependency('user-start');
+      }, { once: true });
+    }
+
     var Module = {
       canvas: el('canvas'),
 
@@ -779,31 +989,19 @@
         setStatus(text);
       },
 
-      // Browsers keep audio muted until the page gets a click, so the game waits for Start.
-      // The click creates the audio context SDL adopts, then shows and focuses the canvas.
       preRun: [function() {
         addRunDependency('user-start');
         setProgress(1);
         el('spinner').style.display = 'none';
-        setStatus('Ready.');
-        showPanel('actions');
-        var button = el('start-button');
-        button.style.display = 'inline-block';
-        button.focus();
-        button.addEventListener('click', function() {
-          button.style.display = 'none';
-          // The Saves menu may still hold IDBFS; the game mounts it itself on startup.
-          unmountStorage();
-          var AudioContextClass = window.AudioContext || window.webkitAudioContext;
-          if (AudioContextClass && !(Module.SDL2 && Module.SDL2.audioContext)) {
-            Module.SDL2 = Module.SDL2 || {};
-            Module.SDL2.audioContext = new AudioContextClass();
-            Module.SDL2.audioContext.resume();
+        ownsStorage.then(function(owned) {
+          if (owned) {
+            showActions();
+            return;
           }
-          showOnly('canvas-container');
-          Module.canvas.focus();
-          removeRunDependency('user-start');
-        }, { once: true });
+          showExitMessage('Ship of Harkinian is already open in another tab of this browser. ' +
+            'Close that tab, then start again here.');
+          showOnly('exit-screen');
+        });
       }],
 
       // A tab cannot close itself, so replace the frozen canvas with a message.
@@ -818,14 +1016,31 @@
           if (sdl.audio && sdl.audio.scriptProcessorNode) sdl.audio.scriptProcessorNode.onaudioprocess = null;
           if (sdl.audioContext) sdl.audioContext.close();
         }
-        el('exit-message').textContent = message;
+        showExitMessage(message);
         showOnly('exit-screen');
       },
+      // webStorageLastWriteOk is set by each write-back the game makes. It stays unset when the
+      // game never wrote, such as when loading storage failed and write-back stayed off.
       onExit: function() {
-        Module.showExitScreen('Ship of Harkinian has closed. Your saves are kept in this browser.');
+        var ok = Module.webStorageLastWriteOk;
+        Module.showExitScreen(ok === true ? 'Ship of Harkinian has closed. Your saves are kept in this browser.'
+          : ok === false ? 'Ship of Harkinian has closed, but the browser would not store its last changes, ' +
+            'so recent progress may be lost.'
+          : 'Ship of Harkinian has closed.');
       },
       onAbort: function(what) {
-        Module.showExitScreen('Ship of Harkinian stopped unexpectedly (' + what + '). Saves made before this are kept.');
+        var stopped = 'Ship of Harkinian stopped unexpectedly (' + what + ').';
+        // Before the game's first write-back, storage may hold a half-built archive, so it is left alone.
+        if (Module.webStorageLastWriteOk === undefined) {
+          Module.showExitScreen(stopped);
+          return;
+        }
+        Module.showExitScreen(stopped + ' Saving your progress to this browser...');
+        syncIdbfs(false).then(function(ok) {
+          // A save the game was still writing when it stopped may not be in it.
+          showExitMessage(stopped + (ok ? ' Saves the game had finished writing are kept in this browser.'
+            : ' The browser would not store the latest changes, so recent progress may be lost.'));
+        });
       },
     };
 

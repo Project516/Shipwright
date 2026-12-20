@@ -829,6 +829,10 @@ if(EMSCRIPTEN)
     set_source_files_properties(${SOH_WEB_TABLE_SOURCES} PROPERTIES COMPILE_OPTIONS "-O0")
 
     set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "soh" SUFFIX ".html")
+    # The save import needs the version to refuse randomizer saves the game would set aside.
+    set(SOH_WEB_VERSION_JS "${CMAKE_CURRENT_BINARY_DIR}/web/web-version.js")
+    file(CONFIGURE OUTPUT "${SOH_WEB_VERSION_JS}" @ONLY CONTENT
+        "Module.sohVersion = [@CMAKE_PROJECT_VERSION_MAJOR@, @CMAKE_PROJECT_VERSION_MINOR@, @CMAKE_PROJECT_VERSION_PATCH@];\n")
     target_link_options(${PROJECT_NAME} PRIVATE
         -sUSE_WEBGL2=1
         -sMAX_WEBGL_VERSION=2
@@ -855,12 +859,14 @@ if(EMSCRIPTEN)
         -sEXPORTED_RUNTIME_METHODS=FS,ccall,cwrap,UTF8ToString,stringToUTF8
         -lidbfs.js
         "SHELL:--shell-file \"${SOH_WEB_DIR}/shell.html\""
+        "SHELL:--pre-js \"${SOH_WEB_VERSION_JS}\""
         "SHELL:--preload-file \"${SOH_WEB_BUNDLED_ARCHIVE}@/soh.o2r\""
         "SHELL:--preload-file \"${CMAKE_SOURCE_DIR}/soh/assets/yml@/assets\""
         "SHELL:--preload-file \"${CMAKE_BINARY_DIR}/gamecontrollerdb.txt@/gamecontrollerdb.txt\""
     )
     set_property(TARGET ${PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS
         "${SOH_WEB_DIR}/shell.html"
+        "${SOH_WEB_VERSION_JS}"
         "${SOH_WEB_DIR}/asyncify-remove.txt"
         "${SOH_WEB_DIR}/ship-prow.png"
         "${SOH_WEB_DIR}/coi-serviceworker.js"

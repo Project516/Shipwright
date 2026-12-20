@@ -22,6 +22,10 @@ EM_ASYNC_JS(int, js_idbfs_sync, (int populate), {
             if (err) {
                 console.error('[WebStorage] sync failed:', err);
             }
+            // The exit screen reports this, so it only says saves are kept when they were.
+            if (!populate) {
+                Module.webStorageLastWriteOk = !err;
+            }
             resolve(err ? 1 : 0);
         });
     });
@@ -29,14 +33,6 @@ EM_ASYNC_JS(int, js_idbfs_sync, (int populate), {
 
 EM_JS(void, js_alert, (const char* ctext), {
     alert(UTF8ToString(ctext));
-});
-
-EM_JS(void, js_idbfs_sync_nowait, (), {
-    FS.syncfs(false, function(err) {
-        if (err) {
-            console.error('[WebStorage] sync failed:', err);
-        }
-    });
 });
 
 // Safari only opens a file dialog from inside a user gesture, and the game loop is not one,
@@ -131,12 +127,6 @@ extern "C" void WebStorage_Sync(void) {
     } else if (++sFailedWrites == 3) {
         js_alert("Ship of Harkinian could not write to browser storage, so recent progress is not saved. "
                  "The browser may be out of storage space for this site.");
-    }
-}
-
-extern "C" void WebStorage_SyncNoWait(void) {
-    if (sWriteBackEnabled) {
-        js_idbfs_sync_nowait();
     }
 }
 

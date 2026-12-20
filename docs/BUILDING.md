@@ -319,7 +319,7 @@ cmake --build build-web
 
 Pass `-DSOH_WEB_PORT_ARCHIVE=/path/to/soh.o2r` to use a `soh.o2r` from somewhere else.
 
-The output in `build-web/soh` (`soh.html`, `soh.js`, `soh.wasm`, `soh.data`, `coi-serviceworker.js`, `Montserrat-Regular.ttf`) is a static site. It needs `SharedArrayBuffer`, so it must be served over HTTPS or from `localhost`; `coi-serviceworker.js` adds the cross-origin isolation headers on hosts like GitHub Pages that cannot set them. To try it locally:
+The output in `build-web/soh` (`soh.html`, `soh.js`, `soh.wasm`, `soh.data`, `coi-serviceworker.js`, `Montserrat-Regular.ttf`, `ship-prow.png`) is a static site. It needs `SharedArrayBuffer`, so it must be served over HTTPS or from `localhost`; `coi-serviceworker.js` adds the cross-origin isolation headers on hosts like GitHub Pages that cannot set them. To try it locally:
 
 ```bash
 cd build-web/soh && python3 -m http.server 8080
