@@ -690,14 +690,14 @@
       input.click();
     });
 
-    // Puts back the slots a failed import replaced. Each gets a timestamp newer than the import's,
-    // because IDBFS only writes back files whose timestamp changed. Returns false if one failed.
-    function restoreSlots(writes, originals, importedAt) {
+    // Puts back the slots a failed import replaced. Each gets a timestamp newer than the imported
+    // file's, because IDBFS only writes back files whose timestamp changed. Returns false if one failed.
+    function restoreSlots(writes, originals) {
       var restored = true;
-      var stamp = Math.max(Date.now(), importedAt + 1);
       writes.forEach(function(w, i) {
         try {
           if (originals[i]) {
+            var stamp = Math.max(Date.now(), Number(FS.stat(w.path).mtime) + 1);
             FS.writeFile(w.path, originals[i]);
             FS.utime(w.path, stamp, stamp);
           } else {
@@ -781,7 +781,6 @@
         return;
       }
       var originals;
-      var importedAt = Date.now();
       try {
         ensureDir(SAVE_DIR);
         // Read strictly: a slot taken for empty here would be deleted by the rollback.
@@ -811,7 +810,7 @@
           return;
         }
         // A failed write-back can still have stored some files, so store the old slots again.
-        var restored = restoreSlots(writes, originals, importedAt);
+        var restored = restoreSlots(writes, originals);
         return syncIdbfs(false).then(function(undone) {
           if (generation !== menuGeneration) return;
           if (restored && undone) {
