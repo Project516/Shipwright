@@ -122,20 +122,19 @@ def main(argv: list[str]) -> int:
     parser.css = css
 
     # Each reference keeps the directory of the file that asked for it.
+    values = list(parser.refs)
+    for text, base in parser.css:
+        values.extend((a or b or c, base) for a, b, c in CSS_URL.findall(CSS_COMMENT.sub("", text)))
+
     found: list[tuple[str, pathlib.Path]] = []
-    for value, base in parser.refs:
+    for value, base in values:
         ref = local_path(value)
         if ref:
             found.append((ref, base))
-    for text, base in parser.css:
-        for a, b, c in CSS_URL.findall(CSS_COMMENT.sub("", text)):
-            ref = local_path(a or b or c)
-            if ref:
-                found.append((ref, base))
 
     root_absolute = sorted({
         html.unescape(v.strip()).split("?", 1)[0].split("#", 1)[0]
-        for v, _ in parser.refs
+        for v, _ in values
         if v.strip().startswith("/") and not REMOTE.match(v.strip())
     })
 

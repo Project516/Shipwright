@@ -1675,7 +1675,7 @@ extern "C" void DeinitOTR() {
 
     OTRGlobals::Instance->context = nullptr;
 #ifdef __EMSCRIPTEN__
-    WebStorage_SyncNoWait();
+    WebStorage_Sync();
 #endif
 }
 
