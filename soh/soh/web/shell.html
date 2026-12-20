@@ -451,7 +451,7 @@
         return 'unreadable';
       }
       stats = stats || {};
-      if (!sections.randomizer) return '';
+      if (!sections.randomizer) return save.fileType === FILE_TYPE_SAVE_RANDO ? 'unreadable' : '';
       var rando = sections.randomizer.data || {};
       var isRando = 'fileType' in save
         ? save.fileType !== FILE_TYPE_SAVE_VANILLA
@@ -463,10 +463,11 @@
                        stats.buildVersionPatch === version[2])) {
         return 'rando-version';
       }
+      // The highest entries the reader indexes: RSK_SHUFFLE_FISHING_POLE, and RAND_INF_FISHING_POLE_FOUND >> 4.
+      // Saves hold the full arrays, and those enums only grow, so these stay safe lower bounds.
       if (save.fileType === FILE_TYPE_SAVE_RANDO &&
-          (!isNumberArray(rando.seed, 5) || !rando.randoSettings || typeof rando.randoSettings !== 'object' ||
-           !isNumber(rando.masterQuestDungeonCount) || !Array.isArray(base.randomizerInf) ||
-           !base.randomizerInf.every(isNumber))) {
+          (!isNumberArray(rando.seed, 5) || !isNumberArray(rando.randoSettings, 281) ||
+           !isNumber(rando.masterQuestDungeonCount) || !isNumberArray(base.randomizerInf, 92))) {
         return 'unreadable';
       }
       return '';
@@ -781,13 +782,20 @@
         setSavesBusy(false);
         if (generation !== menuGeneration) return;
         if (!ok) {
+          // A failed write-back can still have stored some files, so store the restored slots too.
           var restored = restoreSlots(writes, originals);
-          renderSlots();
-          summary.classList.add('warn');
-          summary.textContent =
-            'The browser would not save that to storage, so nothing was imported. ' +
-            'Private browsing blocks storage for a site, and a full browser can refuse it too.' +
-            (restored ? '' : RESTORE_FAILED);
+          setSavesBusy(true);
+          syncIdbfs(false).then(function(undone) {
+            setSavesBusy(false);
+            if (generation !== menuGeneration) return;
+            renderSlots();
+            summary.classList.add('warn');
+            summary.textContent = restored && undone
+              ? 'The browser would not save that to storage, so nothing was imported. ' +
+                'Private browsing blocks storage for a site, and a full browser can refuse it too.'
+              : 'The browser would not save that to storage, and part of the import may be kept. ' +
+                'Reload the page and check your saves before you export or import.';
+          });
           return;
         }
         renderSlots();
