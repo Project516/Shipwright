@@ -343,9 +343,11 @@
       }
       // Leaving now would unmount under the populate, whose late writes would then land in
       // the in-memory root and linger there after the game mounts its own copy.
-      setMenuExitsDisabled(true);
+      populatesRunning++;
+      updateBusyButtons();
       var populated = syncIdbfs(true).then(function(ok) {
-        setMenuExitsDisabled(false);
+        populatesRunning--;
+        updateBusyButtons();
         if (!ok && storagePopulated === populated) storagePopulated = null;
         return ok;
       });
@@ -371,9 +373,14 @@
       }
     }
 
-    function setMenuExitsDisabled(disabled) {
-      el('saves-back').disabled = disabled;
-      el('cache-cancel').disabled = disabled;
+    var populatesRunning = 0;
+    var importRunning = false;
+
+    // Back stays disabled until both the storage load and an import are done.
+    function updateBusyButtons() {
+      el('saves-back').disabled = populatesRunning > 0 || importRunning;
+      el('cache-cancel').disabled = populatesRunning > 0;
+      el('import-saves').disabled = importRunning;
     }
 
     function savePath(n) { return SAVE_DIR + '/file' + n + '.sav'; }
@@ -477,8 +484,8 @@
 
     // Leaving mid-write would unmount files IDBFS is still reading back.
     function setSavesBusy(busy) {
-      el('saves-back').disabled = busy;
-      el('import-saves').disabled = busy;
+      importRunning = busy;
+      updateBusyButtons();
     }
 
     function slotIsUsed(n) {
@@ -719,7 +726,12 @@
       var generation = menuGeneration;
       return mountStorage().then(function(ok) {
         if (generation !== menuGeneration) return;
-        if (ok) renderSlots();
+        if (ok) {
+          renderSlots();
+        } else {
+          el('slots').textContent = '';
+          el('export-all').disabled = true;
+        }
         summary.classList.add('warn');
         summary.textContent = message + (ok ? '' : ' Reload the page to see what is stored.');
       });
