@@ -130,6 +130,7 @@ const uint32_t defaultImGuiScale = 1;
 const float imguiScaleOptionToValue[4] = { 0.75f, 1.0f, 1.5f, 2.0f };
 
 #ifdef __EMSCRIPTEN__
+#include <emscripten.h>
 #include "soh/web/WebUtils.h"
 #endif
 
@@ -1676,6 +1677,8 @@ extern "C" void DeinitOTR() {
     OTRGlobals::Instance->context = nullptr;
 #ifdef __EMSCRIPTEN__
     WebStorage_Sync();
+    // main finishes after an Asyncify rewind that callMain never sees, so exit here for Module.onExit to run.
+    emscripten_force_exit(0);
 #endif
 }
 

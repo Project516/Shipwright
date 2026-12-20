@@ -885,12 +885,18 @@
         resolve(true);
         return;
       }
-      navigator.locks.request('soh-storage', { ifAvailable: true }, function(lock) {
-        resolve(!!lock);
-        return lock ? new Promise(function() {}) : null;
-      }).catch(function(e) {
-        console.error('[WebStorage] could not take the tab lock:', e);
+      // Waits a little rather than failing at once: on a reload, including the one coi-serviceworker
+      // makes on the first visit, this page starts before the old one has let the lock go.
+      var giveUp = new AbortController();
+      var timer = setTimeout(function() { giveUp.abort(); }, 5000);
+      navigator.locks.request('soh-storage', { signal: giveUp.signal }, function() {
+        clearTimeout(timer);
         resolve(true);
+        return new Promise(function() {});
+      }).catch(function(e) {
+        var timedOut = e && e.name === 'AbortError';
+        if (!timedOut) console.error('[WebStorage] could not take the tab lock:', e);
+        resolve(!timedOut);
       });
     });
 
