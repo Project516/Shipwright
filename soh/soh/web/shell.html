@@ -459,8 +459,8 @@
           !isBlankString(stats.buildVersion);
       if (!isRando) return '';
       var version = Module.sohVersion;
-      if (version && !(stats.buildVersionMajor === version[0] && stats.buildVersionMinor === version[1] &&
-                       stats.buildVersionPatch === version[2])) {
+      if (!version || !(stats.buildVersionMajor === version[0] && stats.buildVersionMinor === version[1] &&
+                        stats.buildVersionPatch === version[2])) {
         return 'rando-version';
       }
       // The highest entries the reader indexes: RSK_SHUFFLE_FISHING_POLE, and RAND_INF_FISHING_POLE_FOUND >> 4.
@@ -741,8 +741,8 @@
           summary.textContent = 'That is the settings file, not a save. Import file1.sav, file2.sav or file3.sav.';
         } else if (e.message === 'rando-version') {
           summary.textContent = 'That randomizer save is from another version of Ship of Harkinian. ' +
-            'This page runs ' + Module.sohVersion.join('.') + ', and the game only loads randomizer saves ' +
-            'from its own version. Nothing was replaced.';
+            'This page runs ' + (Module.sohVersion ? Module.sohVersion.join('.') : 'an unknown version') +
+            ', and the game only loads randomizer saves from its own version. Nothing was replaced.';
         } else {
           summary.textContent = 'That file could not be read as a Ship of Harkinian save.';
         }
