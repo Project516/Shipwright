@@ -830,7 +830,7 @@ if(EMSCRIPTEN)
 
     set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "soh" SUFFIX ".html")
     # The save import needs the version to refuse randomizer saves the game would set aside.
-    set(SOH_WEB_VERSION_JS "${CMAKE_CURRENT_BINARY_DIR}/web-version.js")
+    set(SOH_WEB_VERSION_JS "${CMAKE_CURRENT_BINARY_DIR}/web/web-version.js")
     file(CONFIGURE OUTPUT "${SOH_WEB_VERSION_JS}" @ONLY CONTENT
         "Module.sohVersion = [@CMAKE_PROJECT_VERSION_MAJOR@, @CMAKE_PROJECT_VERSION_MINOR@, @CMAKE_PROJECT_VERSION_PATCH@];\n")
     target_link_options(${PROJECT_NAME} PRIVATE
