@@ -441,7 +441,8 @@
             return isNumber(inventory[k]);
           }) ||
           !optionalFlagsValid(base, ['isMagicAcquired', 'magicAcquired', 'isDoubleMagicAcquired', 'doubleMagic',
-                                     'isDoubleDefenseAcquired', 'doubleDefense', 'filenameLanguage', 'isMasterQuest'])) {
+                                     'isDoubleDefenseAcquired', 'doubleDefense', 'filenameLanguage',
+                                     'isMasterQuest'])) {
         return 'unreadable';
       }
       var stats = sections.sohStats && sections.sohStats.data;
@@ -467,7 +468,8 @@
       // Saves hold the full arrays, and those enums only grow, so these stay safe lower bounds.
       if (save.fileType === FILE_TYPE_SAVE_RANDO &&
           (!isNumberArray(rando.seed, 5) || !isNumberArray(rando.randoSettings, 281) ||
-           !isNumber(rando.masterQuestDungeonCount) || !isNumberArray(base.randomizerInf, 92))) {
+           ('masterQuestDungeonCount' in rando && !isNumber(rando.masterQuestDungeonCount)) ||
+           !isNumberArray(base.randomizerInf, 92))) {
         return 'unreadable';
       }
       return '';
@@ -658,10 +660,12 @@
         var summary = el('saves-summary');
         summary.classList.remove('warn');
         var generation = menuGeneration;
+        // Busy until the import settles, so a second one cannot run while this one rolls back.
+        setSavesBusy(true);
         file.arrayBuffer().then(function(buffer) {
           if (generation !== menuGeneration) return;
           // Retried here too, in case the earlier mount failed or the player reopened the menu.
-          mountStorage().then(function(ok) {
+          return mountStorage().then(function(ok) {
             if (generation !== menuGeneration) return;
             if (!ok) {
               summary.classList.add('warn');
@@ -671,27 +675,34 @@
                 'normal window with space free.';
               return;
             }
-            importChosenFile(file, buffer, generation, summary);
+            return importChosenFile(file, buffer, generation, summary);
           });
         }, function() {
           if (generation !== menuGeneration) return;
           summary.classList.add('warn');
           summary.textContent = 'That file could not be read.';
+        }).catch(function(e) {
+          console.error('[WebSaves] import failed:', e);
+        }).then(function() {
+          setSavesBusy(false);
         });
       });
       input.click();
     });
 
-    var RESTORE_FAILED = ' The old files could not be put back either, so reload the page before you export or import.';
-
-    // All or nothing: a failed import puts every slot back, so neither Export nor a later sync
-    // sees half of it. Returns false if a slot could not be restored.
-    function restoreSlots(writes, originals) {
+    // Puts back the slots a failed import replaced. Each gets a timestamp newer than the import's,
+    // because IDBFS only writes back files whose timestamp changed. Returns false if one failed.
+    function restoreSlots(writes, originals, importedAt) {
       var restored = true;
+      var stamp = Math.max(Date.now(), importedAt + 1);
       writes.forEach(function(w, i) {
         try {
-          if (originals[i]) FS.writeFile(w.path, originals[i]);
-          else FS.unlink(w.path);
+          if (originals[i]) {
+            FS.writeFile(w.path, originals[i]);
+            FS.utime(w.path, stamp, stamp);
+          } else {
+            FS.unlink(w.path);
+          }
         } catch (e) {
           if (isEnoent(e)) return;
           console.error('[WebSaves] could not restore ' + w.path + ':', e);
@@ -700,6 +711,21 @@
       });
       return restored;
     }
+
+    // After an import fails partway, this page's copy of the slots may not match IndexedDB. Drop it
+    // and read the slots back, so the list, Export and later syncs only see what is stored.
+    function reloadSlotsFromStorage(summary, message) {
+      unmountStorage();
+      var generation = menuGeneration;
+      return mountStorage().then(function(ok) {
+        if (generation !== menuGeneration) return;
+        if (ok) renderSlots();
+        summary.classList.add('warn');
+        summary.textContent = message + (ok ? '' : ' Reload the page to see what is stored.');
+      });
+    }
+
+    var STORAGE_REFUSED = ' Private browsing blocks storage for a site, and a full browser can refuse it too.';
 
     function importChosenFile(file, buffer, generation, summary) {
       // Decoded and validated up front, so a bad entry cannot leave half a bundle
@@ -754,8 +780,8 @@
         summary.textContent = 'That bundle held no save files.';
         return;
       }
-      setSavesBusy(true);
-      var originals = [];
+      var originals;
+      var importedAt = Date.now();
       try {
         ensureDir(SAVE_DIR);
         // Read strictly: a slot taken for empty here would be deleted by the rollback.
@@ -769,39 +795,35 @@
         });
         writes.forEach(function(w) { FS.writeFile(w.path, w.data); });
       } catch (e) {
-        var restored = !originals.length || restoreSlots(writes, originals);
-        setSavesBusy(false);
+        // Nothing has reached IndexedDB yet, so reading it back undoes the whole import.
         console.error('[WebSaves] import failed:', e);
-        summary.classList.add('warn');
-        summary.textContent = 'The browser refused the write. Private browsing blocks storage, and a full browser can refuse it too.' +
-          (restored ? ' Nothing was replaced.' : RESTORE_FAILED);
-        return;
+        return reloadSlotsFromStorage(summary,
+                                      'The browser refused the write, so nothing was replaced.' + STORAGE_REFUSED);
       }
       // Only call it imported once the browser has actually kept it.
-      syncIdbfs(false).then(function(ok) {
-        setSavesBusy(false);
+      return syncIdbfs(false).then(function(ok) {
         if (generation !== menuGeneration) return;
-        if (!ok) {
-          // A failed write-back can still have stored some files, so store the restored slots too.
-          var restored = restoreSlots(writes, originals);
-          setSavesBusy(true);
-          syncIdbfs(false).then(function(undone) {
-            setSavesBusy(false);
-            if (generation !== menuGeneration) return;
-            renderSlots();
-            summary.classList.add('warn');
-            summary.textContent = restored && undone
-              ? 'The browser would not save that to storage, so nothing was imported. ' +
-                'Private browsing blocks storage for a site, and a full browser can refuse it too.'
-              : 'The browser would not save that to storage, and part of the import may be kept. ' +
-                'Reload the page and check your saves before you export or import.';
-          });
+        if (ok) {
+          renderSlots();
+          summary.textContent = landed
+            ? 'Imported into file ' + landed + '.'
+            : 'Imported ' + writes.length + ' file' + (writes.length > 1 ? 's' : '') + '.';
           return;
         }
-        renderSlots();
-        summary.textContent = landed
-          ? 'Imported into file ' + landed + '.'
-          : 'Imported ' + writes.length + ' file' + (writes.length > 1 ? 's' : '') + '.';
+        // A failed write-back can still have stored some files, so store the old slots again.
+        var restored = restoreSlots(writes, originals, importedAt);
+        return syncIdbfs(false).then(function(undone) {
+          if (generation !== menuGeneration) return;
+          if (restored && undone) {
+            renderSlots();
+            summary.classList.add('warn');
+            summary.textContent =
+              'The browser would not save that to storage, so nothing was imported.' + STORAGE_REFUSED;
+            return;
+          }
+          return reloadSlotsFromStorage(summary, 'The browser would not save that to storage, and part of the import ' +
+            'may be kept. The list shows what this browser has stored.');
+        });
       });
     }
 
