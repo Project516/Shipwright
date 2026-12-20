@@ -1669,17 +1669,19 @@ extern "C" void DeinitOTR() {
     }
     SDLNet_Quit();
 
+#ifdef __EMSCRIPTEN__
+    // The page is going away, so skip the GL and GUI teardown below, which deletes GL buffers after the context.
+    // main finishes after an Asyncify rewind that callMain never sees, so exit here for Module.onExit to run.
+    WebStorage_Sync();
+    emscripten_force_exit(0);
+#endif
+
     // Destroying gui here because we have shared ptrs to LUS objects which output to SPDLOG which is destroyed before
     // these shared ptrs.
     SohGui::Destroy();
     sohFast3dWindow = nullptr;
 
     OTRGlobals::Instance->context = nullptr;
-#ifdef __EMSCRIPTEN__
-    WebStorage_Sync();
-    // main finishes after an Asyncify rewind that callMain never sees, so exit here for Module.onExit to run.
-    emscripten_force_exit(0);
-#endif
 }
 
 #ifdef _WIN32
