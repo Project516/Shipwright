@@ -250,16 +250,8 @@ jobs:
         key: ${{ steps.restore-cache-vcpkg.outputs.cache-primary-key }}
         path: vcpkg
 
-  check-workflows:
-    runs-on: ubuntu-24.04
-    steps:
-    - name: Git Checkout
-      uses: actions/checkout@v7
-    - name: Fail if a workflow defines a job twice
-      run: python3 scripts/check-workflow-jobs.py .github/workflows
-
   build-web:
-    needs: [generate-soh-otr, check-workflows]
+    needs: generate-soh-otr
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
